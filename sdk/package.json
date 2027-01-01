@@ -14,5 +14,11 @@
     "index.js",
     "transport.js",
     "mcp.js"
-  ]
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/devsoniclk/solvahana.git",
+    "directory": "sdk"
+  }
 }

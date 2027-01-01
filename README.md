@@ -1,5 +1,9 @@
 # SolVahana
 
+**Developer preview v0.25.0** · [Five-minute integration](QUICKSTART.md) · [REST API](openapi.yaml) · [Node SDK and MCP](sdk/README.md) · [Release notes](CHANGELOG.md)
+
+[Apache 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
 Local payment workflow simulator. The [production release plan](RELEASE.md) tracks remaining work. No real wallet, token, provider credential or customer data belongs here.
 
 ## Run locally

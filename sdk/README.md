@@ -2,6 +2,14 @@
 
 Use Node.js 22 or newer on the same host as a trusted SolVahana mock API. The SDK and MCP server have no runtime dependencies. The reports client and default MCP mode require a credential with exactly `reports:read`. Use an auditor key from the sandbox and inject it as `SOLVAHANA_AUDITOR_KEY` through your local secret manager. Keep credentials out of source, prompts and client configuration files.
 
+## Install the release
+
+```sh
+npm install https://github.com/devsoniclk/solvahana/releases/download/v0.25.0/solvahana-reports-0.10.0.tgz
+```
+
+For installed usage, import from `@solvahana/reports` in place of `./sdk/index.js`. Start the local mock API first. See the [quickstart](https://github.com/devsoniclk/solvahana/blob/v0.25.0/QUICKSTART.md).
+
 ## JavaScript
 
 From the repository root, run this example as an ES module with the environment variable set.
