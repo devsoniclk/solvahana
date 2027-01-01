@@ -1,5 +1,6 @@
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
+import { issueCredential } from "../build/services/api/credentials.js";
 import { api } from "../build/services/api/api.js";
 import {
   database,
@@ -161,28 +162,43 @@ test("release archive installs offline and exposes the SDK and both MCP modes", 
         ],
         options,
       );
-      const args = ["run", "--silent", "mcp"];
-      const result = new Promise((resolve, reject) => {
-        const cli = process.env.npm_execpath;
-        const child = execFile(
-          cli ? process.execPath : "npm",
-          cli ? [cli, ...args] : args,
-          options,
-          (error, stdout) => (error ? reject(error) : resolve(stdout)),
-        );
-        child.stdin.on("error", reject);
-        child.stdin.end(
-          input +
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: 3,
-              method: "tools/call",
-              params: { name: "orders", arguments: { reference: "SDK-PACK" } },
-            }) +
-            "\n",
-        );
-      });
-      const reply = JSON.parse((await result).trim().split("\n").at(-1));
+      async function callTools(calls, agentKey) {
+        const args = ["run", "--silent", "mcp"];
+        const env = { ...options.env };
+        if (agentKey) {
+          args.push("--", "--agent");
+          delete env.SOLVAHANA_AUDITOR_KEY;
+          env.SOLVAHANA_AGENT_KEY = agentKey;
+        }
+        const payload = calls
+          .map(
+            ([name, params], i) =>
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: i + 3,
+                method: "tools/call",
+                params: { name, arguments: params },
+              }) + "\n",
+          )
+          .join("");
+        const output = await new Promise((resolve, reject) => {
+          const cli = process.env.npm_execpath;
+          const child = execFile(
+            cli ? process.execPath : "npm",
+            cli ? [cli, ...args] : args,
+            { ...options, env },
+            (error, stdout) => (error ? reject(error) : resolve(stdout)),
+          );
+          child.stdin.on("error", reject);
+          child.stdin.end(input + payload);
+        });
+        const replies = output
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        return calls.map((_, i) => replies.find((msg) => msg.id === i + 3));
+      }
+      const [reply] = await callTools([["orders", { reference: "SDK-PACK" }]]);
       assert.equal(reply.id, 3);
       assert.equal(
         reply.result.structuredContent.orders[0].amount,
@@ -190,6 +206,83 @@ test("release archive installs offline and exposes the SDK and both MCP modes", 
       );
       assert.ok(
         methods.length >= 3 && methods.every((method) => method === "GET"),
+      );
+
+      await t.test(
+        "a JavaScript proposal replayed over MCP consumes one draft and cannot self-approve",
+        async () => {
+          const access = await app.inject({
+            url: "/v1/access",
+            headers: { authorization: "Bearer " + keys.operator },
+          });
+          const { tenant } = access.json();
+          const agent = await db.tx((q) => issueCredential(q, tenant, "agent"));
+          const proposal = {
+            reference: "PACK-REPLAY",
+            amount: "7",
+            expiry: new Date(Date.now() + 600000).toISOString(),
+            idempotencyKey: randomUUID(),
+          };
+          const { SOLVAHANA_AUDITOR_KEY, ...env } = options.env;
+          const { stdout } = await promisify(execFile)(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `
+          import { createAgent } from "@solvahana/reports";
+          const agent=createAgent({key:process.env.SOLVAHANA_AGENT_KEY,port:Number(process.env.SOLVAHANA_PORT)});
+          const before=await agent.budget();
+          const {id}=await agent.propose(JSON.parse(process.env.PROPOSAL));
+          console.log(JSON.stringify({id,remaining:before.remaining}));
+        `,
+            ],
+            {
+              ...options,
+              env: {
+                ...env,
+                SOLVAHANA_AGENT_KEY: agent.key,
+                PROPOSAL: JSON.stringify(proposal),
+              },
+            },
+          );
+          const { id, remaining } = JSON.parse(stdout);
+          const [retry, conflict, outcome, approve, budget, status] =
+            await callTools(
+              [
+                ["propose", proposal],
+                ["propose", { ...proposal, amount: "8" }],
+                ["outcome", { idempotencyKey: proposal.idempotencyKey }],
+                ["approve", { id }],
+                ["budget", {}],
+                ["status", { id }],
+              ],
+              agent.key,
+            );
+          assert.deepEqual(retry.result.structuredContent, { id });
+          assert.equal(
+            JSON.parse(conflict.result.content[0].text).code,
+            "key_conflict",
+          );
+          assert.deepEqual(outcome.result.structuredContent, {
+            state: "Committed",
+            id,
+          });
+          assert.equal(approve.error.code, -32602);
+          assert.equal(
+            BigInt(budget.result.structuredContent.remaining),
+            BigInt(remaining) - 7n,
+          );
+          assert.equal(status.result.structuredContent.state, "Draft");
+          const page = await app.inject({
+            url: "/v1/reports/orders?reference=PACK-REPLAY",
+            headers: { authorization: "Bearer " + keys.auditor },
+          });
+          assert.deepEqual(
+            page.json().orders.map((row) => row.id),
+            [id],
+          );
+        },
       );
     },
   );
