@@ -1,0 +1,27 @@
+{
+  "name": "solvahana",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "services/*",
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test build/tests/integration/*.js && node --test tests/*.test.mjs",
+    "benchmark:reads": "npm run build && node build/tests/benchmark.js",
+    "config:check": "npm run build && node build/services/api/main.js --check-config",
+    "session": "node scripts/session.mjs",
+    "start": "node build/services/api/main.js",
+    "dev": "npm run build && SOLVAHANA_NETWORK=mock npm start",
+    "recovery": "SOLVAHANA_NETWORK=mock node build/services/api/recovery-command.js",
+    "keys": "SOLVAHANA_NETWORK=mock node build/services/api/main.js --keys"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}

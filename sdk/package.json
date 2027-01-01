@@ -1,0 +1,18 @@
+{
+  "name": "@solvahana/reports",
+  "version": "0.10.0",
+  "type": "module",
+  "description": "Local SolVahana simulation reports and proposal-only agent tools",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": "./index.js",
+  "bin": {
+    "solvahana-reports": "./mcp.js"
+  },
+  "files": [
+    "index.js",
+    "transport.js",
+    "mcp.js"
+  ]
+}

@@ -1,0 +1,34 @@
+name: Local read benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - name: Run disposable workload
+        run: |
+          set -o pipefail
+          node build/tests/benchmark.js | tee "$RUNNER_TEMP/reads.json"
+      - name: Show benchmark report
+        if: always()
+        run: |
+          if test -s "$RUNNER_TEMP/reads.json"; then
+            {
+              echo '### In-process mock reads'
+              echo 'This run excludes network, provider and staging latency.'
+              echo '~~~json'
+              cat "$RUNNER_TEMP/reads.json"
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

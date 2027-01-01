@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: solvahana
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Set a random hex password}
+    volumes:
+      - ledger:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "solvahana"]
+      interval: 3s
+      retries: 20
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:3401:3400"]
+    environment:
+      CONTAINER: mock
+      SOLVAHANA_METRICS_TOKEN:
+      SOLVAHANA_NETWORK: mock
+      SOLVAHANA_POLL_MS: "${SOLVAHANA_POLL_MS:-2500}"
+      DATABASE_URL: postgres://solvahana:${PG_PASSWORD}@db:5432/solvahana
+      CHECKOUT_SECRET: ${CHECKOUT_SECRET:?Set a random 32-byte base64url key}
+volumes:
+  ledger:

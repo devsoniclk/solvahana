@@ -1,0 +1,853 @@
+openapi: 3.1.0
+info:
+  title: SolVahana sandbox
+  version: 0.25.0
+  description: Local simulation only. No live settlement or wallet connection.
+servers:
+  - url: http://127.0.0.1:3400
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+    metricsToken:
+      {
+        type: http,
+        scheme: bearer,
+        description: Dedicated process metrics token,
+      }
+  parameters:
+    id: &id
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    token: &token
+      name: token
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+    linkId: &linkId
+      name: linkId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+      description: Current linkId from an open invoice. Requires invoices:write.
+    mutation: &key
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_.-]{8,128}$" }
+  schemas:
+    Atomic:
+      type: string
+      pattern: "^(0|[1-9][0-9]*)$"
+    AgentLimits:
+      type: object
+      required: [singleLimit, dailyLimit, requestLimit]
+      properties:
+        singleLimit: { $ref: "#/components/schemas/Atomic" }
+        dailyLimit: { $ref: "#/components/schemas/Atomic" }
+        requestLimit: { type: integer, minimum: 0, maximum: 100 }
+    AgentBudget:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, requestLimit, frozen, singleLimit, dailyLimit, remaining, requestsLeft, maxProposal, nextReleaseAt]
+      properties:
+        frozen: { type: boolean }
+        singleLimit: { $ref: "#/components/schemas/Atomic" }
+        dailyLimit: { $ref: "#/components/schemas/Atomic" }
+        remaining: { $ref: "#/components/schemas/Atomic" }
+        policyVersion: { type: integer, minimum: 0 }
+        requestLimit: { type: integer, minimum: 0, maximum: 100 }
+        requestsLeft: { type: integer, minimum: 0, maximum: 100 }
+        maxProposal: { $ref: "#/components/schemas/Atomic" }
+        nextReleaseAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the oldest counted draft leaves the rolling window. Null for no usage.
+    SimulationReceipt:
+      type: object
+      required:
+        [
+          network,
+          id,
+          orderId,
+          revision,
+          kind,
+          reference,
+          amount,
+          decimals,
+          mint,
+          state,
+          created,
+          simulated_at,
+          fee,
+          feeLamports,
+          verified,
+          notice,
+          providerId,
+          signature,
+          explorerUrl,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+        kind: { enum: [invoice, payout] }
+        reference: { type: string }
+        network: { const: mock }
+        mint: { const: MOCK_USD }
+        amount: { $ref: "#/components/schemas/Atomic" }
+        decimals: { const: 6 }
+        state: { enum: [Processing, Simulated, ReviewRequired] }
+        created: { type: string, format: date-time }
+        simulated_at: { type: [string, "null"], format: date-time }
+        fee: { const: "0" }
+        feeLamports: { const: "0" }
+        verified: { const: false }
+        providerId: { type: "null" }
+        signature: { type: "null" }
+        explorerUrl: { type: "null" }
+        notice: { type: string }
+    SimulationTotals:
+      type: object
+      required:
+        [
+          network,
+          mint,
+          simulated,
+          simulatedIncoming,
+          simulatedOutgoing,
+          processing,
+          reviewRequired,
+          verifiedPrincipal,
+          earnedFees,
+        ]
+      properties:
+        network: { const: mock }
+        mint: { const: MOCK_USD }
+        simulated: { $ref: "#/components/schemas/Atomic" }
+        simulatedIncoming: { $ref: "#/components/schemas/Atomic" }
+        simulatedOutgoing: { $ref: "#/components/schemas/Atomic" }
+        processing: { type: string, pattern: "^[0-9]+$" }
+        reviewRequired: { type: string, pattern: "^[0-9]+$" }
+        verifiedPrincipal: { const: "0" }
+        earnedFees: { const: "0" }
+    Review:
+      type: object
+      additionalProperties: false
+      required: [reviewHash]
+      properties:
+        reviewHash: &hash
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Fingerprint from the exact payout reviewed by the caller
+    Draft:
+      type: object
+      additionalProperties: false
+      required: [reference, amount, mint, recipient, expiry]
+      properties:
+        reference:
+          { type: string, pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" }
+        amount:
+          {
+            type: string,
+            pattern: "^[1-9][0-9]{0,19}$",
+            description: Atomic units up to 18446744073709551615,
+          }
+        mint: { const: MOCK_USD }
+        recipient: { const: mock-merchant }
+        expiry:
+          {
+            type: string,
+            format: date-time,
+            description: Future UTC timestamp ending in Z,
+          }
+        description: { type: string, maxLength: 180 }
+  responses:
+    Failure: &error
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, correlationId, retryable]
+            properties:
+              code: { type: string }
+              message: { type: string }
+              correlationId: { type: string }
+              retryable: { type: boolean }
+    Mutation: &result
+      description: Operation identifier with checkout path when issuing a link
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string, format: uuid }
+              checkout: { type: string }
+              network: { const: mock }
+  requestBodies:
+    Draft: &draft
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Draft" }
+paths:
+  /metrics:
+    get:
+      summary: Opt-in process metrics for Prometheus
+      security:
+        - metricsToken: []
+      responses:
+        "200":
+          description: Worker gauges, response counts and HTTP duration histograms
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { description: Missing or invalid metrics token }
+        "404": { description: Metrics disabled }
+        default: *error
+  /health:
+    get:
+      {
+        security: [],
+        responses: { "200": { description: Liveness and network } },
+      }
+  /ready:
+    get:
+      security: []
+      responses:
+        "200": { description: Database available and worker healthy }
+        "503":
+          {
+            description: Database unavailable or worker starting,
+            failed,
+            stopped or stale,
+          }
+  /v1/mutations/status:
+    get:
+      summary: Check a dashboard write by its original Idempotency-Key
+      description: |
+        Requires reports:read and the credential that submitted the write.
+        Committed means the API recorded the mutation. It does not confirm payment settlement.
+        Unknown means no matching committed record was visible. A request can still arrive later.
+        No checkout capability, request body or access key is returned.
+      parameters: [*key]
+      responses: &mutationOutcome
+        "200":
+          description: Outcome for this credential and key
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [state, id]
+                    properties:
+                      state: { const: Committed }
+                      id: { type: string, format: uuid }
+                  - type: object
+                    additionalProperties: false
+                    required: [state]
+                    properties:
+                      state: { const: Unknown }
+        default: *error
+  /v1/access:
+    get:
+      summary: Inspect current credential metadata with reports:read
+      responses:
+        "200":
+          description: Current workspace and credential without key material
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, tenant, workspace, scopes, generation, expires]
+                properties:
+                  id: { type: string, format: uuid }
+                  tenant: { type: string, format: uuid }
+                  workspace: { type: string }
+                  scopes: { type: array, items: { type: string } }
+                  generation: { type: integer, minimum: 1 }
+                  expires: { type: string, format: date-time }
+        default: *error
+  /v1/invoices:
+    post:
+      summary: Create an invoice with invoices:write
+      parameters: [*key]
+      requestBody: *draft
+      responses: &mutation { "200": *result, default: *error }
+  /v1/invoices/{id}:
+    get:
+      parameters: [*id]
+      responses:
+        &record {
+          "200":
+            {
+              description: Tenant-scoped order with linkId for open invoices when authorized,
+            },
+          default: *error,
+        }
+  /v1/invoices/{id}/payment-requests:
+    post:
+      summary: Issue one private checkout link
+      parameters: [*id, *key]
+      responses: *mutation
+  /v1/invoices/{id}/payment-requests/{linkId}/recover:
+    post:
+      summary: Return the active checkout URL without changing its token
+      parameters: [*id, *linkId, *key]
+      responses: *mutation
+  /v1/invoices/{id}/payment-requests/{linkId}/rotate:
+    post:
+      summary: Invalidate the old checkout and issue its replacement atomically
+      parameters: [*id, *linkId, *key]
+      responses: *mutation
+  /v1/invoices/{id}/payment-requests/{linkId}/revoke:
+    post:
+      summary: Revoke the current link and return the invoice to Draft, including while frozen
+      parameters: [*id, *linkId, *key]
+      responses: *mutation
+  /v1/invoices/{id}/cancel:
+    post:
+      summary: Cancel an unpaid invoice and revoke its link
+      parameters: [*id, *key]
+      responses: *mutation
+  /checkout/{token}:
+    get:
+      security: []
+      parameters: [*token]
+      responses:
+        "200":
+          description: Simulation quote with server time and current progress. Atomic values are exact decimal strings.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  [
+                    network,
+                    amount,
+                    mint,
+                    recipient,
+                    expiry,
+                    state,
+                    frozen,
+                    serverTime,
+                    delaySeconds,
+                    submittedAt,
+                    completedAt,
+                    tokenFee,
+                    lamports,
+                    total,
+                  ]
+                properties:
+                  network: { const: mock }
+                  mint: { const: MOCK_USD }
+                  recipient: { type: string }
+                  amount: { type: string, pattern: "^[0-9]+$" }
+                  total: { type: string, pattern: "^[0-9]+$" }
+                  tokenFee: { const: "0" }
+                  lamports: { const: "0" }
+                  state: { enum: [Open, Processing, Simulated, ReviewRequired] }
+                  frozen: { type: boolean }
+                  serverTime: { type: string, format: date-time }
+                  expiry: { type: string, format: date-time }
+                  delaySeconds: { type: integer, minimum: 1 }
+                  submittedAt: { type: [string, "null"], format: date-time }
+                  completedAt: { type: [string, "null"], format: date-time }
+        default: *error
+  /checkout/{token}/payments:
+    post:
+      security: []
+      parameters: [*token, *key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              {
+                type: object,
+                additionalProperties: false,
+                required: [simulate],
+                properties: { simulate: { const: true } },
+              }
+      responses: *mutation
+  /v1/payments/{id}:
+    get:
+      parameters: [*id]
+      responses:
+        "200":
+          description: Payment record for callers with payments:read
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulationReceipt" }
+        default: *error
+  /v1/agent/proposals/status:
+    get:
+      summary: Recover a proposal ID by its original Idempotency-Key
+      description: |
+        Requires the original agent:propose credential. This read consumes no proposal budget.
+        Committed identifies a recorded draft and says nothing about approval or settlement.
+        Unknown includes requests still in flight. Retry only with the original key and inputs.
+      parameters: [*key]
+      responses: *mutationOutcome
+  /v1/agent/budget:
+    get:
+      summary: Inspect shared 24-hour proposal capacity with agent:propose
+      description: Amounts are atomic MOCK_USD strings. The snapshot reserves no capacity. A freeze or either exhausted limit makes maxProposal zero.
+      responses:
+        "200":
+          description: Current workspace proposal capacity
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentBudget" }
+        default: *error
+  /v1/agent/payouts:
+    post:
+      summary: Propose a draft with agent:propose
+      description: |
+        Maximum 10000000 atomic units per proposal and 50000000 across all agent keys
+        per workspace over 24 hours, subject to lower workspace and agent policy limits. At most 100
+        successful proposals per rolling day. Requires separate approval and preparation.
+      parameters: [*key]
+      requestBody: *draft
+      responses: *mutation
+  /v1/agent/payouts/{id}:
+    get:
+      summary: Inspect a payout proposed by this agent credential
+      parameters: [*id]
+      responses:
+        "200":
+          description: Current terms and status without approval data
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, reference, amount, mint, recipient, expiry, revision, state, expired]
+                properties:
+                  id: { type: string, format: uuid }
+                  reference: { type: string }
+                  amount: { type: string }
+                  mint: { const: MOCK_USD }
+                  recipient: { const: mock-merchant }
+                  expiry: { type: string, format: date-time }
+                  revision: { type: integer }
+                  state: { enum: [Draft, Approved, Processing, Simulated, Cancelled, ReviewRequired] }
+                  expired: { type: boolean }
+        default: *error
+  /v1/payouts:
+    post:
+      summary: Draft a payout with payouts:write
+      parameters: [*key]
+      requestBody: *draft
+      responses: *mutation
+  /v1/payouts/{id}:
+    get:
+      parameters: [*id]
+      responses:
+        "200":
+          description: Current terms with limits, approval state and review fingerprint
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [
+                    reviewHash,
+                    revision,
+                    amount,
+                    mint,
+                    recipient,
+                    expiry,
+                    agentProposed,
+                    creatorActive,
+                    approverActive,
+                    feeCeiling,
+                    state,
+                  ]
+                properties:
+                  reviewHash: *hash
+                  revision: { type: integer, minimum: 1 }
+                  amount: { type: string }
+                  mint: { const: MOCK_USD }
+                  recipient: { const: mock-merchant }
+                  expiry: { type: string, format: date-time }
+                  agentProposed: { type: boolean }
+                  creatorActive: { type: boolean, description: "Creator credential still has payout write or agent proposal access." }
+                  approverActive: { type: boolean, description: "True if no approver is assigned or the assigned credential still has approval access." }
+                  feeCeiling: { const: "0" }
+                  state: { type: string }
+        default: *error
+  /v1/payouts/{id}/revisions:
+    get:
+      summary: List recorded payout terms and historical approval times with reports:read
+      parameters:
+        - *id
+        - name: before
+          in: query
+          description: Exclusive revision number returned as next by the previous page
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Newest first. A historical approval does not authorize a later revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [currentRevision, revisions, next]
+                properties:
+                  currentRevision: { type: integer, minimum: 1 }
+                  next: { type: [integer, "null"] }
+                  revisions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        [
+                          revision,
+                          recorded,
+                          approvedAt,
+                          reference,
+                          amount,
+                          mint,
+                          recipient,
+                          description,
+                          expiry,
+                        ]
+                      properties:
+                        revision: { type: integer, minimum: 1 }
+                        recorded: { type: string, format: date-time }
+                        approvedAt:
+                          { type: [string, "null"], format: date-time }
+                        reference: { type: string }
+                        amount: { type: string, pattern: "^[0-9]+$" }
+                        mint: { const: MOCK_USD }
+                        recipient: { type: string }
+                        description: { type: string }
+                        expiry: { type: string, format: date-time }
+        default: *error
+  /v1/payouts/{id}/revise:
+    post:
+      summary: Replace unprocessed terms and invalidate approval as the original creator
+      parameters: [*id, *key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewHash, terms]
+              properties:
+                reviewHash: *hash
+                terms: { $ref: "#/components/schemas/Draft" }
+      responses: *mutation
+  /v1/payouts/{id}/approve:
+    post:
+      summary: Approve reviewed terms using a separate approver credential
+      parameters: [*id, *key]
+      requestBody: &review
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Review" }
+      responses: *mutation
+  /v1/payouts/{id}/reject:
+    post:
+      summary: Reject a reviewed draft as a separate approver, including during a freeze
+      parameters: [*id, *key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewHash, expectedState]
+              properties:
+                reviewHash: *hash
+                expectedState: { const: Draft }
+      responses: *mutation
+  /v1/payouts/{id}/withdraw:
+    post:
+      summary: Withdraw an unpaid proposal as its original creator, including during a freeze
+      parameters: [*id, *key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reviewHash, expectedState]
+              properties:
+                reviewHash: *hash
+                expectedState: { enum: [Draft, Approved] }
+      responses: *mutation
+  /v1/payouts/{id}/prepare:
+    post:
+      summary: Queue an approved payout simulation
+      parameters: [*id, *key]
+      requestBody: *review
+      responses: *mutation
+  /v1/organization/freeze:
+    post:
+      parameters: [*key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              {
+                type: object,
+                additionalProperties: false,
+                required: [frozen],
+                properties: { frozen: { type: boolean } },
+              }
+      responses: *mutation
+  /v1/reports/agent-policies:
+    get:
+      summary: Read configured agent policy changes with reports:read
+      description: Newest first. Each version includes prior configured limits in atomic MOCK_USD units. Version zero represents original defaults with null recorded and previous values.
+      parameters:
+        - in: query
+          name: before
+          description: Exclusive version cursor returned as next
+          schema: { type: integer, minimum: 1, maximum: 2147483647 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Workspace policy history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions, next]
+                properties:
+                  next: { type: [integer, "null"], minimum: 1 }
+                  versions:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/AgentLimits"
+                        - type: object
+                          required: [version, recorded, previous]
+                          properties:
+                            version: { type: integer, minimum: 0 }
+                            recorded: { type: [string, "null"], format: date-time }
+                            previous:
+                              anyOf:
+                                - $ref: "#/components/schemas/AgentLimits"
+                                - type: "null"
+        default: *error
+  /v1/reports/operations:
+    get:
+      description: Requires reports:read. Worker status covers this process. Queue counts cover the authenticated workspace.
+      responses:
+        "200":
+          description: Current worker status and simulated payment backlog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [worker, queue, agentBudget]
+                properties:
+                  agentBudget: { $ref: "#/components/schemas/AgentBudget" }
+                  worker:
+                    type: object
+                    required: [state, lastSuccess, consecutiveFailures]
+                    properties:
+                      state:
+                        {
+                          type: string,
+                          enum: [starting, healthy, stale, failed, stopped],
+                        }
+                      lastSuccess: { type: [string, "null"], format: date-time }
+                      consecutiveFailures: { type: integer, minimum: 0 }
+                  queue:
+                    type: object
+                    required: [pending, delayed, oldestPendingAt, delaySeconds]
+                    properties:
+                      pending: { type: string, pattern: "^[0-9]+$" }
+                      delayed: { type: string, pattern: "^[0-9]+$" }
+                      oldestPendingAt:
+                        { type: [string, "null"], format: date-time }
+                      delaySeconds: { type: integer, minimum: 1 }
+        default: *error
+  /v1/reports/orders:
+    get:
+      parameters:
+        - name: reference
+          in: query
+          description: Exact case-sensitive reference across all tenant orders
+          schema: { type: string, pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$" }
+        - name: queue
+          in: query
+          schema: { type: string, enum: [pending, delayed, review] }
+        - name: completedOn
+          in: query
+          description: UTC simulation completion date. Can be combined with reference and pagination. Incompatible with queue.
+          schema: { type: string, format: date }
+        - name: before
+          in: query
+          description: Order ID returned as next on the preceding page
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      responses:
+        "200":
+          description: Orders newest first with nullable pendingSince and reviewReason, workspace frozen flag, scopes and next (order UUID or null).
+        default: *error
+  /v1/reports/audit:
+    get:
+      summary: Read newest workspace events with reports:read
+      parameters:
+        - name: orderId
+          in: query
+          description: Include this order and its checkout links and payment
+          schema: { type: string, format: uuid }
+        - name: correlationId
+          in: query
+          description: Original successful mutation request ID
+          schema: { type: string, format: uuid }
+        - name: before
+          in: query
+          description: Exclusive cursor from the previous X-Next-Cursor header
+          schema: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 100 }
+      responses:
+        "200":
+          description: Append-only event history in descending event ID order
+          headers:
+            X-Next-Cursor:
+              description: Present when older events remain
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required:
+                    [
+                      id,
+                      event,
+                      subject,
+                      actor,
+                      recorded,
+                      correlationId,
+                      credentialGeneration,
+                      revision,
+                      state,
+                      frozen,
+                      orderId,
+                      reference,
+                      kind,
+                    ]
+                  properties:
+                    id: { type: string }
+                    event: { type: string }
+                    subject: { type: string, format: uuid }
+                    actor: { type: [string, "null"], format: uuid }
+                    recorded: { type: string, format: date-time }
+                    correlationId: { type: [string, "null"], format: uuid }
+                    credentialGeneration: { type: [integer, "null"] }
+                    revision: { type: [integer, "null"] }
+                    state: { type: [string, "null"] }
+                    frozen: { type: [boolean, "null"] }
+                    orderId: { type: [string, "null"], format: uuid }
+                    reference: { type: [string, "null"] }
+                    kind: { type: [string, "null"] }
+        default: *error
+  /v1/reports/cash-flow:
+    get:
+      summary: Read the last 30 UTC days of completed simulation volume
+      description: Requires reports:read. Includes today. Uses payment completion time, oldest date first, with zeroes for empty dates.
+      responses:
+        "200":
+          description: Workspace amounts in atomic MOCK_USD units
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mint, days]
+                properties:
+                  mint: { const: MOCK_USD }
+                  days:
+                    type: array
+                    minItems: 30
+                    maxItems: 30
+                    items:
+                      type: object
+                      required: [date, incoming, outgoing]
+                      properties:
+                        date: { type: string, format: date }
+                        incoming: { $ref: "#/components/schemas/Atomic" }
+                        outgoing: { $ref: "#/components/schemas/Atomic" }
+        default: *error
+  /v1/reports/volume:
+    get:
+      parameters: &reportFilters
+        - name: from
+          in: query
+          description: First UTC order creation date inclusive. Supply both dates or neither.
+          schema: { type: string, format: date }
+        - name: through
+          in: query
+          description: Last UTC order creation date inclusive. Must be on or after from.
+          schema: { type: string, format: date }
+        - name: kind
+          in: query
+          description: Limit the report to one order type.
+          schema: { type: string, enum: [invoice, payout] }
+        - name: state
+          in: query
+          description: Status at report time, including expiry and payment consistency checks.
+          schema: { type: string, enum: [Draft, Open, Approved, Expired, Processing, Simulated, Cancelled, ReviewRequired] }
+      responses:
+        "200":
+          description: Workspace totals for matching orders, defaulting to all types, statuses and dates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulationTotals" }
+        default: *error
+  /v1/reports/export:
+    get:
+      parameters: *reportFilters
+      responses:
+        "200":
+          description: Streamed CSV from one database snapshot including payment IDs, atomic amounts, UTC timestamps, revision, simulation status and verification flag
+          headers:
+            X-Export-Summary:
+              description: JSON object computed from the CSV rows. Incoming and outgoing amounts include completed simulations only.
+              content:
+                application/json:
+                  schema:
+                    type: object
+                    required: [rows, incoming, outgoing, processing, review]
+                    properties:
+                      rows: { type: integer, minimum: 0 }
+                      incoming: { type: string, pattern: "^[0-9]+$" }
+                      outgoing: { type: string, pattern: "^[0-9]+$" }
+                      processing: { type: integer, minimum: 0 }
+                      review: { type: integer, minimum: 0 }
+          content:
+            text/csv:
+              schema: { type: string }
+        default: *error

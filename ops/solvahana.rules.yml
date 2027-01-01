@@ -1,0 +1,28 @@
+groups:
+  - name: solvahana
+    rules:
+      - alert: SolVahanaScrapeFailed
+        expr: up{job="solvahana"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Metrics unavailable on {{ $labels.instance }}"
+          description: "Check service health, target port, rate limits and scrape credentials."
+      - alert: SolVahanaWorkerUnhealthy
+        expr: solvahana_worker_healthy{job="solvahana"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Simulation worker unhealthy on {{ $labels.instance }}"
+          description: "Check readiness, database access and pending payments before retrying work."
+      - alert: SolVahanaReadErrors
+        expr: |
+          sum by (job, instance) (increase(solvahana_http_requests_total{job="solvahana",group="read",status="5xx"}[5m])) >= 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated API read errors on {{ $labels.instance }}"
+          description: "Inspect readiness and database connectivity. Use request IDs for incident investigation."
